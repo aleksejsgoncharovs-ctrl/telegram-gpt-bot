@@ -42,6 +42,19 @@ class TestPilot(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(k,self.p.allowed); self.assertNotIn(k,self.p.history)
         await self.p.handle_update(event(6,"Ты здесь?"),self.ctx)
         self.ai.answer.assert_awaited_once()
+    async def test_informed_fixed_chat_no_intro_and_optout(self):
+        self.p.fixed_chat_id=OTHER
+        self.p.informed=True
+        self.p.enabled=True
+        await self.p.handle_update(event(1,"Новый текст"),self.ctx)
+        self.ai.answer.assert_awaited_once()
+        self.assertEqual(self.bot.send_message.await_args.kwargs["text"],"Тестовый ответ")
+        await self.p.handle_update(event(2,"Другая переписка",sender=503,chat=503),self.ctx)
+        self.ai.answer.assert_awaited_once()
+        await self.p.handle_update(event(3,"СТОП БОТ"),self.ctx)
+        await self.p.handle_update(event(4,"Привет снова"),self.ctx)
+        self.ai.answer.assert_awaited_once()
+        self.assertIn(OTHER,self.p.blocked)
     async def test_other_account_owner_and_no_permission(self):
         self.bot.get_business_connection.return_value=BusinessConnection("abc",User(888,"other",False),888,datetime.now(timezone.utc),True,BusinessBotRights(can_reply=True))
         self.p.enabled=True; self.p.allowed.add(("abc",OTHER))

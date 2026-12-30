@@ -23,3 +23,10 @@ Existing group activation and greetings retained; stopping a group stops greetin
 Unit tests: python -m unittest -v test_pilot. Real Telegram/OpenAI API validation must be
 performed after deployment with the owner's explicit selected chat. This source package
 does not contain any API key or bot token.
+
+For a single already-informed test participant, set PILOT_CHAT_ID to that exact
+numeric peer ID and PILOT_ALREADY_INFORMED=true. Other business chats are refused.
+The owner still invokes /resume after startup. No automated introduction is sent
+to this participant; the test was discussed beforehand. Bot identity remains
+honest when asked, and STOP BOT disables the chat. ALEX_PROFILE may be set as a
+private environment variable; do not commit personal profile text into this repo.
