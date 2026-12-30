@@ -35,6 +35,42 @@ class TestRhythm(unittest.IsolatedAsyncioTestCase):
         due=list(n.due(now=1600,local=datetime(2026,12,30,20,0,tzinfo=RIGA)))
         self.assertEqual(due[0][1],"🫶")
 
+    def test_default_timer_after_statement_and_no_marker(self):
+        n=NudgeTracker()
+        bubbles,wants=parse_reply("Ну вот это уже интереснее 🙂")
+        self.assertTrue(wants)
+        n.arm(KEY,"Расскажи смешную историю",bubbles,wants,now=100)
+        local=datetime(2026,12,30,19,0,tzinfo=RIGA)
+        self.assertFalse(list(n.due(now=1599,local=local)))
+        self.assertEqual(len(list(n.due(now=1600,local=local))),1)
+        self.assertFalse(list(n.due(now=1660,local=local)))
+
+    def test_default_suppression_and_context(self):
+        n=NudgeTracker()
+        for incoming,reply in [("Привет","[[NO_FOLLOWUP]] Доброй ночи!"),("Не пиши мне","Окей"),("Оплата счета","Уточню"),("Привет","Пока!"),("Нет","Хорошо")]:
+            bubbles,wants=parse_reply(reply)
+            n.arm(KEY,incoming,bubbles,wants,now=0)
+            self.assertFalse(n.pending)
+        for incoming,reply in [("Спасибо за фото, классно!","Вот это кадр"),("Привет","Что делаешь пока дома?")]:
+            bubbles,wants=parse_reply(reply)
+            n.arm(KEY,incoming,bubbles,wants,now=0)
+            self.assertTrue(n.pending)
+        self.assertEqual(parse_reply("[[NO_FOLLOWUP]] Окей."),(["Окей."],False))
+        n.arm(KEY,"Привет",["[[REACT:👍]]"],True,now=0)
+        self.assertFalse(n.pending)
+
+    async def test_default_business_reply_starts_timer(self):
+        p=Pilot(OWNER,N(answer=AsyncMock(return_value="Ага, классно"),count=0))
+        p.fixed_chat_id=PRIMARY;p.extra_chat_id=SECONDARY;p.informed=True;p.enabled=True
+        b=N(get_business_connection=AsyncMock(return_value=C),send_message=AsyncMock())
+        ctx=N(bot=b)
+        await p.handle_update(event(1,"Привет"),ctx)
+        self.assertIn(KEY,p.nudges.pending)
+        deadline,armed,_=p.nudges.pending[KEY]
+        self.assertEqual(deadline-armed,1500)
+        await p.handle_update(event(2,"Пишу сам",OWNER,PRIMARY),ctx)
+        self.assertFalse(p.nudges.pending)
+
     async def test_bubbles_sent_separately(self):
         send=AsyncMock()
         with patch("rhythm.asyncio.sleep",AsyncMock()):

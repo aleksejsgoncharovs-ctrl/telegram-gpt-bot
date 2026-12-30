@@ -51,9 +51,7 @@ logged. Run python -m unittest -v test_pilot test_media_input.
 
 ## Natural message rhythm
 
-Short turns may use 1–3 separate Telegram messages. Questions marked by the model as
-casual and open-ended may receive one neutral follow-up after 15–25 minutes
-without a reply (including context-selected standalone Unicode emoji), between 09:00 and 02:00 next day Europe/Riga, max two per day per chat.
+Short turns may use 1–3 separate Telegram messages. A delivered casual conversational turn may receive one neutral follow-up automatically after 25 minutes, even without a question or special marker. The model can suppress this with [[NO_FOLLOWUP]]; explicit closing, refusal, and serious/business terms also suppress it. The timer starts after the last delivered message; the follow-up is sent only if no response arrives (including context-selected standalone Unicode emoji), between 09:00 and 02:00 next day Europe/Riga, max two per day per chat.
 Only the two exact configured business chats and the owner/approved second
 account's direct bot chats can receive these. Any incoming message, manual
 owner reply, connection change, /pause, /stopall, or opt-out cancels pending

@@ -352,7 +352,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             answer=await ai.answer(prompt,messages)
         if not answer:
             return
-        if kind and answer.strip()=="[[STOP_BOT]]":
+        if answer.strip()=="[[STOP_BOT]]":
             chat_active_state[chat_id]=False
             chat_histories[chat_id]=[]
             return
@@ -381,8 +381,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat_histories[chat_id][-1]["content"]="\n".join(delivered)
         else:
             await send_bubbles(update.message.reply_text,bubbles)
-        if test_private and pilot.enabled:
+        if test_private and pilot.enabled and delivered:
             pilot.nudges.arm(("direct",user.id),user_message,bubbles,wants)
+        if test_private:
+            logging.getLogger("cepelin").info("Direct reply sent")
         mark_replied(chat_id)
         if kind:
             logging.getLogger("cepelin").info("Direct media reply sent: %s",kind)
