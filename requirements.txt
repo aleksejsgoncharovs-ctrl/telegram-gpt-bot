@@ -1,2 +1,2 @@
-python-telegram-bot
-openai
+python-telegram-bot[job-queue]==22.8
+openai==3.76.1

@@ -1,10 +1,11 @@
 import os
 import time
 import random
+import logging
 from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
-from openai import OpenAI
+from pilot import AI, Pilot, PERSONA, MODEL
 from telegram import Update
 from telegram.ext import ApplicationBuilder, MessageHandler, ContextTypes, filters
 
@@ -12,7 +13,7 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 # Твой Telegram user ID
-OWNER_TELEGRAM_ID = "563791610"
+OWNER_TELEGRAM_ID = os.getenv("OWNER_TELEGRAM_ID", "563791610")
 
 if not TELEGRAM_BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN is missing")
@@ -20,7 +21,8 @@ if not TELEGRAM_BOT_TOKEN:
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY is missing")
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+ai = AI()
+pilot = Pilot(OWNER_TELEGRAM_ID, ai)
 
 BOT_TIMEZONE = ZoneInfo("Europe/Nicosia")
 
@@ -100,7 +102,7 @@ def fallback_greeting(chat_id: str, morning: bool = True) -> str:
 
     return random.choice(morning_variants if morning else night_variants)
 
-def generate_dynamic_greeting(chat_id: str, morning: bool = True) -> str:
+async def generate_dynamic_greeting(chat_id: str, morning: bool = True) -> str:
     members = get_member_names(chat_id)
     names = ", ".join(members) if members else "друзья"
 
@@ -112,21 +114,7 @@ def generate_dynamic_greeting(chat_id: str, morning: bool = True) -> str:
     )
 
     try:
-        response = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Ты пишешь короткие, тёплые и естественные сообщения для Telegram-чата на русском языке."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            max_tokens=120
-        )
-        text = response.choices[0].message.content.strip()
+        text = await ai.answer("Пиши короткие тёплые приветствия по-русски.", [{"role":"user","content":prompt}])
         return text if text else fallback_greeting(chat_id, morning=morning)
     except Exception:
         return fallback_greeting(chat_id, morning=morning)
@@ -175,12 +163,16 @@ def should_reply_in_group(user_message: str, user_message_lower: str, chat_id: s
 
 async def morning_greeting_job(context: ContextTypes.DEFAULT_TYPE):
     chat_id = str(context.job.chat_id)
-    text = generate_dynamic_greeting(chat_id, morning=True)
+    if not chat_active_state.get(chat_id, False):
+        return
+    text = await generate_dynamic_greeting(chat_id, morning=True)
     await context.bot.send_message(chat_id=context.job.chat_id, text=text)
 
 async def night_greeting_job(context: ContextTypes.DEFAULT_TYPE):
     chat_id = str(context.job.chat_id)
-    text = generate_dynamic_greeting(chat_id, morning=False)
+    if not chat_active_state.get(chat_id, False):
+        return
+    text = await generate_dynamic_greeting(chat_id, morning=False)
     await context.bot.send_message(chat_id=context.job.chat_id, text=text)
 
 def ensure_daily_jobs(application, chat_id: int):
@@ -243,7 +235,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if chat_type == "private":
-        active = True
+        if user_message_lower in ("stop", "стоп"):
+            chat_active_state[chat_id] = False
+            await update.message.reply_text("Окей, молчу.")
+            return
+        if user_message_lower in ("go", "старт"):
+            chat_active_state[chat_id] = True
+            await update.message.reply_text("Я снова в деле!")
+            return
+        if user_message_lower in ("версия?", "версия"):
+            await update.message.reply_text(f"Настроенная модель: {ai.requested_model}. Последняя использованная: {ai.actual_model}.")
+            return
+        active = chat_active_state.get(chat_id, True)
     else:
         if is_owner(update):
             if user_message_lower == "старт":
@@ -316,18 +319,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if chat_id not in chat_histories:
         chat_histories[chat_id] = []
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = []
     messages.extend(chat_histories[chat_id][-12:])
     messages.append({"role": "user", "content": user_message})
 
     try:
-        response = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            messages=messages,
-            max_tokens=220
-        )
-
-        answer = response.choices[0].message.content
+        answer = await ai.answer(PERSONA if chat_type == "private" and is_owner(update) else SYSTEM_PROMPT, messages)
+        if not answer:
+            return
 
         chat_histories[chat_id].append({
             "role": "user",
@@ -350,12 +349,37 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Сейчас не могу ответить: закончилась или ограничена квота OpenAI API."
             )
         else:
-            await update.message.reply_text(f"Ошибка: {error_text[:300]}")
+            await update.message.reply_text("Не получилось ответить. Попробуй позже.")
+
+async def startup(app):
+    me = await app.bot.get_me()
+    capability = me.can_connect_to_business
+    if (me.username or "").casefold() == "cepelini_bot":
+        try:
+            await app.bot.set_my_name("Alex | AI Test")
+        except Exception as exc:
+            print(f"Cepelin name update: {type(exc).__name__}", flush=True)
+    print(f"Cepelin Telegram API: @{me.username}; Secretary capability={capability}", flush=True)
+    try:
+        await pilot.set_owner_menu(app.bot)
+    except Exception as exc:
+        print(f"Cepelin owner command menu: {type(exc).__name__}", flush=True)
+    try:
+        # Only synthetic content; verify the model that actually answers.
+        probe = await ai.answer("Ответь только словом OK.", [{"role":"user","content":"Проверка соединения."}])
+        if probe:
+            print(f"Cepelin OpenAI Responses API: OK; model={ai.actual_model}", flush=True)
+        else:
+            print("Cepelin OpenAI Responses API: empty test response", flush=True)
+    except Exception as exc:
+        print(f"Cepelin OpenAI Responses API: {type(exc).__name__}", flush=True)
 
 def main():
-    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    app.run_polling()
+    logging.basicConfig(level=logging.WARNING)
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(startup).build()
+    pilot.register(app)
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, handle_message))
+    app.run_polling(allowed_updates=["message","business_connection","business_message","edited_business_message","deleted_business_messages"], drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
