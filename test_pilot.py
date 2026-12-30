@@ -55,6 +55,27 @@ class TestPilot(unittest.IsolatedAsyncioTestCase):
         await self.p.handle_update(event(4,"Привет снова"),self.ctx)
         self.ai.answer.assert_awaited_once()
         self.assertIn(OTHER,self.p.blocked)
+    async def test_two_fixed_chats_separate_histories_and_optout(self):
+        self.p.fixed_chat_id=OTHER
+        self.p.extra_chat_id=503
+        self.p.informed=True
+        self.p.enabled=True
+        await self.p.handle_update(event(1,"Первый чат"),self.ctx)
+        await self.p.handle_update(event(2,"Второй чат",sender=503,chat=503),self.ctx)
+        self.assertEqual(self.ai.answer.await_count,2)
+        self.assertEqual(self.bot.send_message.await_args.kwargs["chat_id"],503)
+        self.assertEqual(self.ai.answer.await_args.args[1][0]["content"],"Второй чат")
+        self.assertNotIn("Первый чат",str(self.p.get_hist(("abc",503))))
+        await self.p.handle_update(event(3,"Третий чат",sender=504,chat=504),self.ctx)
+        self.assertEqual(self.ai.answer.await_count,2)
+        await self.p.handle_update(event(4,"СТОП БОТ",sender=503,chat=503),self.ctx)
+        await self.p.handle_update(event(5,"Снова",sender=503,chat=503),self.ctx)
+        self.assertEqual(self.ai.answer.await_count,2)
+        self.assertIn(503,self.p.blocked)
+        self.assertNotIn(OTHER,self.p.blocked)
+        self.assertNotIn(("abc",503),self.p.history)
+        self.assertIn(("abc",OTHER),self.p.history)
+
     async def test_other_account_owner_and_no_permission(self):
         self.bot.get_business_connection.return_value=BusinessConnection("abc",User(888,"other",False),888,datetime.now(timezone.utc),True,BusinessBotRights(can_reply=True))
         self.p.enabled=True; self.p.allowed.add(("abc",OTHER))

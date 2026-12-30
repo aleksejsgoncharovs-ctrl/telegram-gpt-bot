@@ -73,6 +73,7 @@ class Pilot:
         self.ai = ai
         self.enabled = False
         self.fixed_chat_id = int(os.environ["PILOT_CHAT_ID"]) if os.getenv("PILOT_CHAT_ID","").isdigit() else None
+        self.extra_chat_id = int(os.environ["PILOT_EXTRA_CHAT_ID"]) if self.fixed_chat_id and os.getenv("PILOT_EXTRA_CHAT_ID","").isdigit() else None
         self.informed = bool(self.fixed_chat_id and os.getenv("PILOT_ALREADY_INFORMED") == "true")
         self.blocked = set()
         self.discovered = OrderedDict()  # only metadata; no text before consent
@@ -83,6 +84,9 @@ class Pilot:
         self.last = {}
         self.seen = OrderedDict()
         self.connections = {}
+
+    def fixed_ids(self):
+        return {chat_id for chat_id in (self.fixed_chat_id, self.extra_chat_id) if chat_id is not None}
 
     def reset_chat(self, key):
         self.history.pop(key, None)
@@ -143,8 +147,8 @@ class Pilot:
             except (ValueError,IndexError):
                 await m.reply_text("Укажи ID из /chats.")
                 return
-            if self.fixed_chat_id and chat_id != self.fixed_chat_id:
-                await m.reply_text("Этот пилот ограничен одним заранее выбранным чатом.")
+            if self.fixed_ids() and chat_id not in self.fixed_ids():
+                await m.reply_text("Этот пилот ограничен заранее выбранными чатами.")
                 return
             if command == "/deny":
                 self.blocked.add(chat_id)
@@ -240,7 +244,7 @@ class Pilot:
             self.connections[c.id]=c
         if c.user.id!=self.owner_id or not c.is_enabled or not (c.rights and c.rights.can_reply):
             return
-        if self.fixed_chat_id is not None and m.chat.id != self.fixed_chat_id:
+        if self.fixed_ids() and m.chat.id not in self.fixed_ids():
             return
         key=(c.id,m.chat.id)
         self.discovered[key]=(m.from_user.first_name or "Контакт")[:80]
@@ -256,13 +260,14 @@ class Pilot:
         text=m.text.strip()
         lower=text.casefold()
         if lower in OPT_OUT or any(term in lower for term in ("не отвечай бот", "выключи бота", "не хочу общаться с ботом", "хочу поговорить с алексом")):
-            if key in self.invited or key in self.consented or (self.fixed_chat_id == m.chat.id and self.informed):
+            if key in self.invited or key in self.consented or (m.chat.id in self.fixed_ids() and self.informed):
                 self.blocked.add(m.chat.id)
+                log.warning("Pilot opt-out received for %s chat; exclude it in Telegram before a restart", "secondary" if m.chat.id == self.extra_chat_id else "primary")
                 self.allowed.discard(key); self.consented.discard(key); self.invited.discard(key); self.reset_chat(key)
             return
         if m.chat.id in self.blocked:
             return
-        if self.enabled and self.informed and self.fixed_chat_id == m.chat.id:
+        if self.enabled and self.informed and m.chat.id in self.fixed_ids():
             self.allowed.add(key)
             self.consented.add(key)
         if not self.enabled or key not in self.allowed:
@@ -288,5 +293,6 @@ class Pilot:
             if answer and self.enabled and key in self.allowed and key in self.consented:
                 await send(answer)
                 self.remember(key,"assistant",answer)
+                log.info("Business reply sent for %s allowlisted chat", "secondary" if m.chat.id == self.extra_chat_id else "primary")
         except Exception as exc:
             log.warning("Business reply failed: %s",type(exc).__name__)

@@ -13,7 +13,9 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 # Твой Telegram user ID
-OWNER_TELEGRAM_ID = os.getenv("OWNER_TELEGRAM_ID", "563791610")
+OWNER_TELEGRAM_ID = os.getenv("OWNER_TELEGRAM_ID", "")
+if not OWNER_TELEGRAM_ID.isdigit():
+    raise ValueError("OWNER_TELEGRAM_ID must be configured")
 
 if not TELEGRAM_BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN is missing")

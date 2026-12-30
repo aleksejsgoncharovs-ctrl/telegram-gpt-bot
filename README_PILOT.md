@@ -9,8 +9,8 @@ fallback gpt-6.2-sol only for inaccessible model. Responses API (store=false),
 Telegram user ID. /model astra|sol|terra selects a model at runtime, /model reports actual.
 
 Telegram: BotFather → /mybots → @cepelini_bot → Bot Settings → Secretary Mode.
-In the owner's Telegram: Chat Automation → Only selected chats → select one adult
-test participant → allow replies. Avoid all-chat access. After a new message arrives,
+In the owner's Telegram: Chat Automation → Only selected chats → select only approved adult
+test participants → allow replies. Avoid all-chat access. After a new message arrives,
 open the private chat with Cepelin and run /chats, then /allow <ID>, then /resume.
 The selected chat receives an AI disclosure and opt-in upon its next incoming message.
 The participant must reply “ДА, 18+” to use the AI. /pause or /stopall in the owner's
@@ -24,9 +24,13 @@ Unit tests: python -m unittest -v test_pilot. Real Telegram/OpenAI API validatio
 performed after deployment with the owner's explicit selected chat. This source package
 does not contain any API key or bot token.
 
-For a single already-informed test participant, set PILOT_CHAT_ID to that exact
-numeric peer ID and PILOT_ALREADY_INFORMED=true. Other business chats are refused.
+For already-informed test participants, set PILOT_CHAT_ID to the exact primary
+numeric peer ID and optionally PILOT_EXTRA_CHAT_ID to one additional approved peer.
+Set PILOT_ALREADY_INFORMED=true only when both know about the test. Other business
+chats are refused. OWNER_TELEGRAM_ID is required as a private environment variable.
 The owner still invokes /resume after startup. No automated introduction is sent
-to this participant; the test was discussed beforehand. Bot identity remains
-honest when asked, and STOP BOT disables the chat. ALEX_PROFILE may be set as a
+to these participants; the test was discussed beforehand. Bot identity remains
+honest when asked, and STOP BOT disables the chat in the running process. Remove
+that chat from Telegram Chat Automation before restarting or resuming; opt-out
+is not persisted across restarts. ALEX_PROFILE may be set as a
 private environment variable; do not commit personal profile text into this repo.
