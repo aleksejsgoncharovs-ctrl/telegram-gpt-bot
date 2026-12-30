@@ -25,10 +25,14 @@ def media_kind(message):
         return "voice"
     if getattr(message, "video_note", None):
         return "video_note"
+    if getattr(message,"animation",None):
+        return "animation"
+    if getattr(message,"sticker",None):
+        return "sticker"
     return None
 
 def media_label(kind):
-    return {"photo":"фотографию", "voice":"голосовое сообщение", "video_note":"видеокружок"}[kind]
+    return {"photo":"фотографию", "voice":"голосовое сообщение", "video_note":"видеокружок","animation":"GIF-анимацию","sticker":"стикер"}[kind]
 
 def data_url(mime, data):
     return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
@@ -83,12 +87,14 @@ def decode_video(data, duration):
 
 async def fetch_media(message,bot,kind):
     media=message.photo[-1] if kind=="photo" else getattr(message,kind)
+    if kind=="sticker" and getattr(media,"is_animated",False):
+        return [] # Telegram TGS sticker: use associated emoji, do not claim to have viewed it.
     if getattr(media,"file_size",0) and media.file_size>MAX_FILE:
         raise MediaUnavailable("file too large")
     duration=getattr(media,"duration",0)
     if kind=="voice" and (duration>MAX_VOICE_SECONDS or duration<=0):
         raise MediaUnavailable("voice duration")
-    if kind=="video_note" and (duration>MAX_VIDEO_SECONDS or duration<=0):
+    if kind in ("video_note","animation") and (duration>MAX_VIDEO_SECONDS or duration<=0):
         raise MediaUnavailable("video duration")
     f=await bot.get_file(media.file_id)
     if getattr(f,"file_size",0) and f.file_size>MAX_FILE:
@@ -96,8 +102,10 @@ async def fetch_media(message,bot,kind):
     data=bytes(await f.download_as_bytearray())
     if not data or len(data)>MAX_FILE:
         raise MediaUnavailable("invalid file length")
-    if kind=="photo":
+    if kind=="photo" or (kind=="sticker" and not getattr(media,"is_video",False)):
         return [picture(data)]
+    if kind=="sticker":
+        return await asyncio.to_thread(decode_video,data,2.5)
     if kind=="voice":
         if not data.startswith(b"OggS"):
             raise MediaUnavailable("unsupported voice format")

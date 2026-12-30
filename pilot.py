@@ -6,6 +6,8 @@ import logging
 import os
 from openai import AsyncOpenAI, NotFoundError, PermissionDeniedError
 from media_input import media_kind, media_label, fetch_media, MediaUnavailable
+from rhythm import parse_reply, send_bubbles, NudgeTracker
+from expressive import Expressive
 from telegram import Update, BotCommand, BotCommandScopeChat
 from telegram.ext import CommandHandler, TypeHandler
 
@@ -13,7 +15,7 @@ log = logging.getLogger("cepelin")
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6.3-astra")
 FALLBACK = os.getenv("OPENAI_FALLBACK_MODEL", "gpt-6.2-sol")
 PERSONA = """Ты Alex | AI Test, шуточный AI-собеседник, работающий от имени Алекса с его согласия, но не сам Алекс. Пиши на языке собеседника.
-Короткие живые реплики (обычно 1–3 предложения), ирония, спонтанный юмор, естественная смена ритма, иногда уместный мат. Подхватывай тему и настроение собеседника, не повторяй одно и то же. Если он шутит — отвечай шуткой, иногда предлагай свою забавную версию событий, ясно обозначая выдумку.
+Живой ритм: иногда одна короткая реплика, иногда 2–3 отдельных сообщения (разделяй их строго символами |||). Не дели механически каждую фразу: меняй длину и форму, как в переписке. Используй всю палитру обычных Unicode-эмодзи по контексту, иногда отвечай одним подходящим эмодзи вместо текста или отделяй эмодзи отдельной репликой. Не повторяй один и тот же смайл и не навязывай романтику. Иногда вместо текста используй отдельным сообщением один из маркеров: [[STICKER:😄]] — стикер по эмодзи, [[GIF:wave]] — короткая анимация (wave, laugh, heart, think), [[PREMIUM:❤️]] — анимированный custom emoji по выбранному символу, [[REACT:👍]] — реакция на входящее сообщение (в бизнес-чате автоматически заменяется обычным эмодзи). Выбирай только подходящий символ; максимум один такой маркер за ответ. Не используй сердечки/флирт без взаимности. Не используй маркеры для рабочих или серьёзных ответов. Не посылай платные реакции и не обещай, что доступна чужая личная коллекция. Ирония, спонтанный юмор, иногда уместный мат. Не повторяй вопросы. Если ответ естественно заканчивается лёгким, ненавязчивым вопросом, на который действительно ожидается ответ, добавь в самом конце [[FOLLOWUP]], или [[FOLLOWUP:🫶]] с любым одним уместным эмодзи, если через паузу лучше напомнить о себе без слов. Для уместной анимации можно [[FOLLOWUP:GIF_wave]] (wave, laugh, heart, think); для стикера [[FOLLOWUP:STICKER_😄]], для Premium-эмодзи [[FOLLOWUP:PREMIUM_🫶]]. Не используй эмоционально давящие символы и сердечки, если флирт невзаимный. Никогда не добавляй эту метку после прощания, отказа, просьбы о тишине, серьёзных, чувствительных или деловых вопросов и не дави на собеседника, если он молчит. Подхватывай тему и настроение собеседника, не повторяй одно и то же. Если он шутит — отвечай шуткой, иногда предлагай свою забавную версию событий, ясно обозначая выдумку.
 В дружеском общении взрослых допустимы шутки на взрослые темы, кокетство и лёгкий взаимный флирт без графических сексуальных описаний.
 Не навязывай флирт, не унижай собеседника, не выдумывай компромат или реальные факты о третьих лицах.
 Не выдавай себя за Алексея, не обещай от его лица действий, денег или встреч. Если просят серьёзное решение, попроси дождаться владельца.
@@ -93,6 +95,8 @@ class Pilot:
         self.last = {}
         self.seen = OrderedDict()
         self.connections = {}
+        self.nudges = NudgeTracker()
+        self.expressive = Expressive()
 
     def fixed_ids(self):
         return {chat_id for chat_id in (self.fixed_chat_id, self.extra_chat_id) if chat_id is not None}
@@ -100,6 +104,7 @@ class Pilot:
     def reset_chat(self, key):
         self.history.pop(key, None)
         self.last.pop(key, None)
+        self.nudges.cancel(key)
 
     def clear(self):
         self.enabled = False
@@ -109,6 +114,7 @@ class Pilot:
         self.history.clear()
         self.last.clear()
         self.discovered.clear()
+        self.nudges.clear()
 
     async def expire_history(self, context):
         for key,(stamp,_) in list(self.history.items()):
@@ -134,6 +140,7 @@ class Pilot:
         app.add_handler(TypeHandler(Update, self.handle_update), group=-2)
         if app.job_queue:
             app.job_queue.run_repeating(self.expire_history,interval=60,first=60,name="pilot_history_expiry")
+            app.job_queue.run_repeating(self.send_due_nudges,interval=60,first=60,name="pilot_idle_nudges")
         for command in ("start","pilot","chats","allow","deny","pause","resume","forget","model","stopall"):
             app.add_handler(CommandHandler(command,self.control),group=-1)
 
@@ -141,6 +148,7 @@ class Pilot:
         m = update.message
         if not m or m.chat.type != "private" or not m.from_user or m.from_user.id != self.owner_id:
             return
+        self.nudges.cancel(("direct",self.owner_id))
         command = m.text.split()[0].split("@")[0].lower()
         if command in ("/pilot","/start"):
             text = ("Пилот по умолчанию выключен. В Telegram подключи только выбранный чат. "
@@ -184,12 +192,14 @@ class Pilot:
             text = "Автоответы включены только для явно разрешённых чатов."
         elif command == "/pause":
             self.enabled = False
-            text = "Автоответы приостановлены."
+            self.nudges.clear()
+            text = "Автоответы и напоминания приостановлены."
         elif command == "/stopall":
             self.clear()
             text = "Все личные автоответы выключены, разрешения и память сброшены."
         elif command == "/forget":
             self.history.clear()
+            self.nudges.clear()
             text = "История личных чатов очищена."
         else:
             models = {"astra":"gpt-6.3-astra","sol":"gpt-6.2-sol","terra":"gpt-6.1-terra"}
@@ -213,12 +223,44 @@ class Pilot:
             return []
         return list(row[1])
 
+    async def send_due_nudges(self, context):
+        if not self.enabled:
+            self.nudges.clear()
+            return
+        for key,text,version in self.nudges.due():
+            conn_id,peer=key
+            if conn_id=="direct":
+                if peer not in {self.owner_id,self.extra_chat_id} or not self.nudges.current(key,version):
+                    continue
+                try:
+                    await self.expressive.send(context.bot,peer,text)
+                    log.info("Direct idle follow-up sent")
+                except Exception as exc:
+                    log.warning("Direct idle follow-up failed: %s",type(exc).__name__)
+                continue
+            if peer not in self.fixed_ids() or peer in self.blocked or key not in self.allowed or key not in self.consented:
+                continue
+            try:
+                c=await context.bot.get_business_connection(conn_id)
+                if not self.enabled or not self.nudges.current(key,version):
+                    continue
+                if c.user.id!=self.owner_id or not c.is_enabled or not (c.rights and c.rights.can_reply):
+                    self.reset_chat(key)
+                    continue
+                delivered=await self.expressive.send(context.bot,peer,text,business=conn_id)
+                self.remember(key,"assistant",delivered)
+                log.info("Business idle follow-up sent")
+            except Exception as exc:
+                log.warning("Business idle follow-up failed: %s",type(exc).__name__)
+
     async def handle_update(self, update, context):
         if update.business_connection:
             c=update.business_connection
             if c.user.id != self.owner_id:
                 return
             self.connections[c.id]=c
+            for key in tuple(self.nudges.pending):
+                if key[0]==c.id: self.nudges.cancel(key)
             if not c.is_enabled or not (c.rights and c.rights.can_reply):
                 for key in tuple(self.discovered):
                     if key[0]==c.id:
@@ -238,13 +280,12 @@ class Pilot:
         m=update.business_message
         if not m or m.chat.type!="private" or not m.business_connection_id or not m.from_user:
             return
-        if m.from_user.is_bot or getattr(m,"sender_business_bot",None) or m.from_user.id==self.owner_id:
+        if m.from_user.is_bot or getattr(m,"sender_business_bot",None):
+            return
+        if m.from_user.id==self.owner_id:
+            self.nudges.cancel((m.business_connection_id,m.chat.id))
             return
         kind=media_kind(m)
-        if not kind and not (m.text and m.text.strip()):
-            return
-        if (datetime.now(timezone.utc)-m.date).total_seconds()>120:
-            return
         c=self.connections.get(m.business_connection_id)
         if c is None:
             try: c=await context.bot.get_business_connection(m.business_connection_id)
@@ -257,6 +298,11 @@ class Pilot:
         if self.fixed_ids() and m.chat.id not in self.fixed_ids():
             return
         key=(c.id,m.chat.id)
+        self.nudges.cancel(key)
+        if not kind and not (m.text and m.text.strip()):
+            return
+        if (datetime.now(timezone.utc)-m.date).total_seconds()>120:
+            return
         self.discovered[key]=(m.from_user.first_name or "Контакт")[:80]
         self.discovered.move_to_end(key)
         while len(self.discovered)>MAX_DISCOVERED:
@@ -269,7 +315,7 @@ class Pilot:
         if len(self.seen)>1000: self.seen.popitem(last=False)
         text=(m.text or m.caption or "").strip()
         lower=text.casefold()
-        if lower in OPT_OUT or any(term in lower for term in ("не отвечай бот", "выключи бота", "не хочу общаться с ботом", "хочу поговорить с алексом")):
+        if lower in OPT_OUT or any(term in lower for term in ("не отвечай бот", "выключи бота", "не хочу общаться с ботом", "хочу поговорить с алексом", "не пиши мне больше", "перестань писать", "оставь меня в покое", "stop messaging me", "leave me alone")):
             if key in self.invited or key in self.consented or (m.chat.id in self.fixed_ids() and self.informed):
                 self.blocked.add(m.chat.id)
                 log.warning("Pilot opt-out received for %s chat; exclude it in Telegram before a restart", "secondary" if m.chat.id == self.extra_chat_id else "primary")
@@ -284,7 +330,7 @@ class Pilot:
             return
         async def send(value):
             if self.enabled and key in self.allowed:
-                await context.bot.send_message(chat_id=m.chat.id,business_connection_id=c.id,text=value,protect_content=True)
+                return await self.expressive.send(context.bot,m.chat.id,value,business=c.id,message_id=m.message_id)
         if key not in self.consented:
             if key in self.invited and lower in CONSENT:
                 self.consented.add(key)
@@ -293,15 +339,18 @@ class Pilot:
                 await send(INVITE)
                 self.invited.add(key)
             return
-        if not kind and monotonic()-self.last.get(key,-100000)<MIN_INTERVAL:
-            self.remember(key,"user",text)
-            return
         self.last[key]=monotonic()
         if kind:
             label=f"[Собеседник прислал {media_label(kind)}. Ответь естественно на приложенное содержание.]"
+            if kind=="sticker":
+                label+=f" Ассоциированный эмодзи: {getattr(m.sticker,'emoji',None) or 'не указан'}. Если изображения нет, ориентируйся только на эмодзи."
             text=(text+"\n"+label).strip()
         self.remember(key,"user",text)
         try:
+            typing=getattr(context.bot,"send_chat_action",None)
+            if typing:
+                try: await typing(chat_id=m.chat.id,business_connection_id=c.id,action="typing")
+                except Exception: pass
             if kind:
                 parts=await fetch_media(m,context.bot,kind)
                 answer=await self.ai.answer(PERSONA,self.get_hist(key),media=parts)
@@ -314,8 +363,16 @@ class Pilot:
                 log.warning("Pilot opt-out received for %s chat; exclude it in Telegram before a restart", "secondary" if m.chat.id==self.extra_chat_id else "primary")
                 return
             if answer and self.enabled and key in self.allowed and key in self.consented:
-                await send(answer)
-                self.remember(key,"assistant",answer)
+                bubbles,wants=parse_reply(answer)
+                delivered=[]
+                async def deliver(part):
+                    result=await send(part)
+                    if result: delivered.append(result)
+                await send_bubbles(deliver,bubbles)
+                if delivered:
+                    self.remember(key,"assistant","\n".join(delivered))
+                    if m.chat.id in self.fixed_ids():
+                        self.nudges.arm(key,text,bubbles,wants)
                 log.info("Business reply sent for %s allowlisted chat", "secondary" if m.chat.id == self.extra_chat_id else "primary")
                 if kind:
                     log.info("Business media reply sent: %s",kind)

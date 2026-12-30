@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from pilot import AI, Pilot, PERSONA, MODEL
 from media_input import media_kind, media_label, fetch_media, synthetic_inputs, ffmpeg_executable
+from rhythm import parse_reply, send_bubbles
 from telegram import Update
 from telegram.ext import ApplicationBuilder, MessageHandler, ContextTypes, filters
 
@@ -207,8 +208,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
         return
     kind=media_kind(update.message)
-    if not update.message.text and not kind:
-        return
 
     user = update.effective_user
     chat = update.effective_chat
@@ -221,6 +220,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     chat_id = str(chat.id)
     chat_type = chat.type
+    test_private=chat_type=="private" and (is_owner(update) or user.id==pilot.extra_chat_id)
+    if test_private:
+        pilot.nudges.cancel(("direct",user.id))
+    if not update.message.text and not kind:
+        return
     user_id = str(user.id).strip()
     if kind and (chat_type != "private" or (not is_owner(update) and user.id != pilot.extra_chat_id)):
         return
@@ -330,11 +334,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     messages = []
     messages.extend(chat_histories[chat_id][-12:])
     if kind:
-        user_message=(user_message+"\n"+f"[Прислано: {media_label(kind)}. Ответь на приложенное содержание.]").strip()
+        label=f"[Прислано: {media_label(kind)}. Ответь на приложенное содержание.]"
+        if kind=="sticker":
+            label+=f" Ассоциированный эмодзи: {getattr(update.message.sticker,'emoji',None) or 'не указан'}. Если изображения нет, ориентируйся только на эмодзи."
+        user_message=(user_message+"\n"+label).strip()
     messages.append({"role": "user", "content": user_message})
 
     try:
-        prompt=PERSONA if chat_type=="private" and (is_owner(update) or (kind and user.id==pilot.extra_chat_id)) else SYSTEM_PROMPT
+        prompt=PERSONA if test_private else SYSTEM_PROMPT
+        if test_private:
+            try: await context.bot.send_chat_action(chat_id=chat.id,action="typing")
+            except Exception: pass
         if kind:
             parts=await fetch_media(update.message, context.bot,kind)
             answer=await ai.answer(prompt,messages,media=parts)
@@ -351,6 +361,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "role": "user",
             "content": user_message
         })
+        if test_private:
+            bubbles,wants=parse_reply(answer)
+            answer="\n".join(bubbles)
+        else:
+            bubbles,wants=[answer],False
         chat_histories[chat_id].append({
             "role": "assistant",
             "content": answer
@@ -358,7 +373,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         chat_histories[chat_id] = chat_histories[chat_id][-24:]
 
-        await update.message.reply_text(answer)
+        if test_private:
+            delivered=[]
+            async def deliver(part):
+                delivered.append(await pilot.expressive.send(context.bot,chat.id,part,message_id=update.message.message_id))
+            await send_bubbles(deliver,bubbles)
+            chat_histories[chat_id][-1]["content"]="\n".join(delivered)
+        else:
+            await send_bubbles(update.message.reply_text,bubbles)
+        if test_private and pilot.enabled:
+            pilot.nudges.arm(("direct",user.id),user_message,bubbles,wants)
         mark_replied(chat_id)
         if kind:
             logging.getLogger("cepelin").info("Direct media reply sent: %s",kind)
@@ -406,6 +430,10 @@ async def startup(app):
     except Exception as exc:
         print(f"Cepelin multimodal API: {type(exc).__name__}",flush=True)
     try:
+        await pilot.expressive.load(app.bot)
+    except Exception as exc:
+        print(f"Cepelin expressive catalog: {type(exc).__name__}",flush=True)
+    try:
         ffmpeg_executable()
         print("Cepelin video decoder: available",flush=True)
     except Exception as exc:
@@ -416,7 +444,7 @@ def main():
     logging.getLogger("cepelin").setLevel(logging.INFO)
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(startup).build()
     pilot.register(app)
-    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.PHOTO | filters.VOICE | filters.VIDEO_NOTE) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND, handle_message))
     app.run_polling(allowed_updates=["message","business_connection","business_message","edited_business_message","deleted_business_messages"], drop_pending_updates=True)
 
 if __name__ == "__main__":

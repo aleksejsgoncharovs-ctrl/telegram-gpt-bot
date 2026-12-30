@@ -48,3 +48,25 @@ caption/response text remains in the existing in-memory context. No messages
 are downloaded from older chat history; raw media is not logged.
 Synthetic image/audio probe runs on startup; video decoder availability is
 logged. Run python -m unittest -v test_pilot test_media_input.
+
+## Natural message rhythm
+
+Short turns may use 1–3 separate Telegram messages. Questions marked by the model as
+casual and open-ended may receive one neutral follow-up after 15–25 minutes
+without a reply (including context-selected standalone Unicode emoji), between 09:00 and 02:00 next day Europe/Riga, max two per day per chat.
+Only the two exact configured business chats and the owner/approved second
+account's direct bot chats can receive these. Any incoming message, manual
+owner reply, connection change, /pause, /stopall, or opt-out cancels pending
+follow-ups. No scheduled follow-ups survive a restart; no message is initiated
+without a recent actual conversation. Typing indicator is sent only during response generation. No follow-up is sent after a refusal,
+farewell, or serious topics.
+
+
+Expressive replies include Unicode emoji, public Telegram sticker packs chosen by
+matching sticker emoji, original in-process animated GIF pictograms, and custom
+emoji from an available public pack. Direct bot chats can receive native free
+message reactions. Business sendMessage does not expose a business connection
+parameter for setMessageReaction, so there reactions are sent as ordinary emoji
+messages, not applied to unrelated direct messages. Unsupported custom emoji or
+stickers fall back to Unicode emoji. Incoming static and video stickers, and GIFs are read as media; TGS stickers use their Unicode emoji label. No paid reactions, personal favorites access,
+external GIF search provider or account credential is used.
