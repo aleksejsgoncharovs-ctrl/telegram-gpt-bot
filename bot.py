@@ -6,6 +6,7 @@ from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
 from pilot import AI, Pilot, PERSONA, MODEL
+from media_input import media_kind, media_label, fetch_media, synthetic_inputs, ffmpeg_executable
 from telegram import Update
 from telegram.ext import ApplicationBuilder, MessageHandler, ContextTypes, filters
 
@@ -203,7 +204,10 @@ def ensure_daily_jobs(application, chat_id: int):
         )
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
+    if not update.message:
+        return
+    kind=media_kind(update.message)
+    if not update.message.text and not kind:
         return
 
     user = update.effective_user
@@ -218,7 +222,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = str(chat.id)
     chat_type = chat.type
     user_id = str(user.id).strip()
-    user_message = update.message.text.strip()
+    if kind and (chat_type != "private" or (not is_owner(update) and user.id != pilot.extra_chat_id)):
+        return
+    user_message = (update.message.text or update.message.caption or "").strip()
     user_message_lower = user_message.lower()
 
     remember_member(chat_id, user)
@@ -323,11 +329,22 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     messages = []
     messages.extend(chat_histories[chat_id][-12:])
+    if kind:
+        user_message=(user_message+"\n"+f"[Прислано: {media_label(kind)}. Ответь на приложенное содержание.]").strip()
     messages.append({"role": "user", "content": user_message})
 
     try:
-        answer = await ai.answer(PERSONA if chat_type == "private" and is_owner(update) else SYSTEM_PROMPT, messages)
+        prompt=PERSONA if chat_type=="private" and (is_owner(update) or (kind and user.id==pilot.extra_chat_id)) else SYSTEM_PROMPT
+        if kind:
+            parts=await fetch_media(update.message, context.bot,kind)
+            answer=await ai.answer(prompt,messages,media=parts)
+        else:
+            answer=await ai.answer(prompt,messages)
         if not answer:
+            return
+        if kind and answer.strip()=="[[STOP_BOT]]":
+            chat_active_state[chat_id]=False
+            chat_histories[chat_id]=[]
             return
 
         chat_histories[chat_id].append({
@@ -343,8 +360,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await update.message.reply_text(answer)
         mark_replied(chat_id)
+        if kind:
+            logging.getLogger("cepelin").info("Direct media reply sent: %s",kind)
 
     except Exception as e:
+        if kind:
+            logging.getLogger("cepelin").warning("Direct media reply failed: %s",type(e).__name__)
         error_text = str(e)
         if "insufficient_quota" in error_text or "429" in error_text:
             await update.message.reply_text(
@@ -376,11 +397,26 @@ async def startup(app):
     except Exception as exc:
         print(f"Cepelin OpenAI Responses API: {type(exc).__name__}", flush=True)
 
+    try:
+        # A non-personal, synthetic test confirms image/audio API input on this key.
+        media_test=await ai.answer("Назови цвет поля и наличие звука, коротко на английском.", [{"role":"user","content":"Synthetic test: identify visible color and whether a tone is audible."}],media=synthetic_inputs(),tokens=100)
+        result = media_test.casefold()
+        confirmed = 'red' in result and any(word in result for word in ('tone','sound','beep','audio'))
+        print(f"Cepelin multimodal API: {'OK' if confirmed else 'unconfirmed'}; model={ai.actual_model}",flush=True)
+    except Exception as exc:
+        print(f"Cepelin multimodal API: {type(exc).__name__}",flush=True)
+    try:
+        ffmpeg_executable()
+        print("Cepelin video decoder: available",flush=True)
+    except Exception as exc:
+        print(f"Cepelin video decoder: {type(exc).__name__}",flush=True)
+
 def main():
     logging.basicConfig(level=logging.WARNING)
+    logging.getLogger("cepelin").setLevel(logging.INFO)
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(startup).build()
     pilot.register(app)
-    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.PHOTO | filters.VOICE | filters.VIDEO_NOTE) & ~filters.COMMAND, handle_message))
     app.run_polling(allowed_updates=["message","business_connection","business_message","edited_business_message","deleted_business_messages"], drop_pending_updates=True)
 
 if __name__ == "__main__":

@@ -34,3 +34,17 @@ honest when asked, and STOP BOT disables the chat in the running process. Remove
 that chat from Telegram Chat Automation before restarting or resuming; opt-out
 is not persisted across restarts. ALEX_PROFILE may be set as a
 private environment variable; do not commit personal profile text into this repo.
+
+## Media test
+
+New photos, Telegram voice messages and round videos are accepted only in the
+approved business chats or the owner's direct bot chat and their approved
+second test account. Images and Ogg audio are sent inline to OpenAI Responses
+(store=false); audio is processed natively by GPT-6.3 Astra. Round videos are
+processed as five sampled frames plus extracted audio (not continuous video).
+Maximum file 18 MiB, voice 180 s, video note 65 s. No media file is persisted;
+video decoding uses a temporary directory that is removed immediately. Only
+caption/response text remains in the existing in-memory context. No messages
+are downloaded from older chat history; raw media is not logged.
+Synthetic image/audio probe runs on startup; video decoder availability is
+logged. Run python -m unittest -v test_pilot test_media_input.
